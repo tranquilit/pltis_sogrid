@@ -427,9 +427,9 @@ end;
 
 function TVisGridChartForm.PieValuesIndexAsColumnIndex: Integer;
 begin
-  result := PieValuesCombo.ItemIndex;
+  // only visible columns are listed, so the column index is kept in Objects
   if PieValuesCombo.ItemIndex > 0 then // -1 or 0 is the same as empty
-    Dec(result)
+    result := PtrInt(PieValuesCombo.Items.Objects[PieValuesCombo.ItemIndex])
   else
     result := -1;
 end;
