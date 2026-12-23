@@ -7,7 +7,7 @@ interface
 uses
     Classes, SysUtils, FileUtil, Forms, Controls, Graphics, Dialogs,
     ButtonPanel, ExtCtrls, StdCtrls, ActnList, Menus, VirtualTrees,
-    sogrid, sogridcommon;
+    sogrid;
 
 type
 
@@ -57,7 +57,6 @@ type
             Node: PVirtualNode; Column: TColumnIndex);
         procedure ASOGridHeaderDragged(Sender: TVTHeader; Column: TColumnIndex;
           OldPosition: Integer);
-        procedure Button6Click(Sender: TObject);
         procedure EdColumnPropertyExit(Sender: TObject);
         procedure EdColumnPropertyKeyPress(Sender: TObject; var Key: char);
         procedure EdColumnTitleExit(Sender: TObject);
@@ -126,7 +125,7 @@ begin
       if Clipboard.HasFormat(ClipbrdJson) then
         newData :=ClipboardSOData
       else
-        newData := SO(Clipboard.AsText);
+        newData := SO(UTF8Decode(Clipboard.AsText));
       if (newData.DataType = stArray) and (newData.AsArray.Length>0) then
       begin
         if (newData.AsArray[0].DataType=stObject) then
@@ -145,7 +144,7 @@ begin
       if (newData.DataType = stObject) then
       begin
         ASOGrid.Data := TSuperObject.Create(stArray);
-        ASOGrid.Data.AsArray.Add(SO(Clipboard.AsText));
+        ASOGrid.Data.AsArray.Add(SO(UTF8Decode(Clipboard.AsText)));
         ASOGrid.LoadData;
         ASOGrid.CreateColumnsFromData(True,False);
       end
@@ -203,22 +202,6 @@ end;
 
 procedure TSOGridEditor.ASOGridHeaderDragged(Sender: TVTHeader;
   Column: TColumnIndex; OldPosition: Integer);
-begin
-  ASOGrid.ReorderColumns;
-end;
-
-function colsort(c1,c2:TCollectionItem):integer;
-begin
-  if TSOGridColumn(c1).position<TSOGridColumn(c2).position then
-    result := -1
-  else
-  if TSOGridColumn(c1).position>TSOGridColumn(c2).position then
-    result := 1
-  else
-    Result := 0;
-end;
-
-procedure TSOGridEditor.Button6Click(Sender: TObject);
 begin
   ASOGrid.ReorderColumns;
 end;

@@ -358,7 +358,6 @@ type
     procedure EditExit(Sender: TObject); virtual;
     function NewControl: TSOGridControl; virtual;
   public
-    constructor Create;
     destructor Destroy; override;
     property Grid: TSOGrid read fGrid;
     function BeginEdit: Boolean; stdcall;
@@ -537,9 +536,6 @@ type
     // - it is called in DoExit
     procedure CleanPopupMenu; virtual;
 
-    procedure PrepareCell(var PaintInfo: TVTPaintInfo;
-      WindowOrgX, MaxWidth: integer); override;
-
     //gestion affichage multiselection
     procedure DoBeforeCellPaint(aCanvas: TCanvas; aNode: PVirtualNode;
       aColumn: TColumnIndex; aCellPaintMode: TVTCellPaintMode;
@@ -579,8 +575,6 @@ type
     property ColumnToFind: integer read FColumnToFind write SetColumnToFind;
     property TextToFind: string read FTextToFind write FTextToFind;
     property TextFound: boolean read FTextFound write FTextFound;
-
-    function DoKeyAction(var CharCode: Word; var Shift: TShiftState): Boolean; override;
 
     procedure Notification(AComponent: TComponent; Operation: TOperation); override;
 
@@ -963,10 +957,14 @@ implementation
 uses soutils, soclipbrd, base64, IniFiles, LCLIntf, messages, forms,
   LCLTranslator, GraphUtil, variants, tisstrings, sogrideditor, ucopyspecial;
 
+// appel "inline" non integre : information du compilateur, sans action possible
+// - a laisser apres ce "uses" : la reference circulaire avec sogrideditor annule une directive placee avant
+{$warn 6058 off}
+{$warn 5089 off}
+
 type
   TSOItemData = record
     JSONData: ISuperObject;
-    JSONChildren: ISuperObject;
   end;
   PSOItemData = ^TSOItemData;
 
@@ -1145,14 +1143,14 @@ begin
             vPropertyName := vColumn.PropertyName;
           if vPropertyName = vColumn.PropertyName then
           begin
-            if IsMatching(vObj^.U['value'], vData.S[vObj^.U['field']]) then
+            if IsMatching(vObj^.U['value'], UTF8Encode(vData.S[UTF8Decode(vObj^.U['field'])])) then
               SetNodeVisible(vNode, True)
           end
           else
           begin
             if vsVisible in vNode^.States then
             begin
-              if IsMatching(vObj^.U['value'], vData.S[vObj^.U['field']]) then
+              if IsMatching(vObj^.U['value'], UTF8Encode(vData.S[UTF8Decode(vObj^.U['field'])])) then
                 SetNodeVisible(vNode, True)
               else
                 SetNodeVisible(vNode, False);
@@ -1178,7 +1176,6 @@ begin
     fGrid.FocusedNode := fGrid.GetFirstVisible;
     fGrid.Selected[fGrid.FocusedNode] := True;
   end;
-  //fGrid.ScrollIntoView(fGrid.FocusedNode, False);
 end;
 
 procedure TSOGridFilterOptions.ClearFilters;
@@ -1273,13 +1270,6 @@ begin
   fAllowFilter := DefaultAllowFilter;
 end;
 
-{
-constructor TSOGridColumn.Create(aCollection: TCollection);
-begin
-  inherited Create(Collection);
-  Options:=Options+[coWrapCaption];
-end;
-}
 procedure TSOGridColumn.Assign(Source: TPersistent);
 begin
   if Source is TSOGridColumn then
@@ -1537,6 +1527,7 @@ procedure TSOHeaderPopupMenu.FillPopupMenu;
     vItem: PVariant;
   begin
     vCount := 0;
+    vValue := '';
     vColumn := aGrid.FindColumnByIndex(aColIdx);
     vNode := aGrid.GetFirst;
     vFilters.InitFast;
@@ -1546,7 +1537,7 @@ procedure TSOHeaderPopupMenu.FillPopupMenu;
       vData := aGrid.GetNodeSOData(vNode);
       if Assigned(vData) then
       begin
-        vValue := StringToUtf8(vData.S[vColumn.PropertyName]);
+        vValue := StringToUtf8(UTF8Encode(vData.S[UTF8Decode(vColumn.PropertyName)]));
         vJson.Clear;
         if vJson.InitJson(vValue, JSON_FAST_FLOAT) and (vJson.Kind = dvArray) then
         begin
@@ -1997,7 +1988,7 @@ begin
       for ARec in AValue do
       begin
         if Length(KeyFieldsList)=1 then
-          ANodes := NodesForKeyStr(KeyFieldsList[0],ARec.S[KeyFieldsList[0]])
+          ANodes := NodesForKeyStr(KeyFieldsList[0],UTF8Encode(ARec.S[UTF8Decode(KeyFieldsList[0])]))
         else if Length(KeyFieldsList)>0 then
           ANodes := NodesForKey(ARec)
         else
@@ -2112,9 +2103,8 @@ end;
 
 procedure TSOGrid.CreateColumnsFromData(FitWidth,AppendMissingAsHidden: Boolean);
 var
-  values,prop,Row,propname:ISuperObject;
+  prop,Row,propname:ISuperObject;
   col : TSOGridColumn;
-  i:Integer;
   NewColStartIdx:Integer;
   NewCol : Boolean;
 begin
@@ -2123,7 +2113,6 @@ begin
     Exit;
   BeginUpdate;
   try
-    values := TSuperObject.Create(stArray);
     NewCol := False;
     for row in data do
     begin
@@ -2148,15 +2137,6 @@ begin
               col.Alignment:=taRightJustify;
           end;
         end;
-        {else
-          if col.Width< 3*Length(prop.AsString) then
-            col.Width := Length(prop.AsString);}
-      end;
-      values := TSuperObject.Create(stArray);
-      for i:=0 to Header.Columns.Count-1 do
-      begin
-        if coVisible in Header.Columns[i].Options then
-          values.AsArray.Add('"'+Row.S[TSOGridColumn(Header.Columns[i]).PropertyName]+'"');
       end;
     end;
   finally
@@ -2174,7 +2154,6 @@ var
   prop, column, columns, vFilter: ISuperObject;
   propname : String;
   i: Integer;
-  vLock: TLightLock;
 begin
   if (AValue <> nil) and (AValue.AsObject <> Nil)  then
   begin
@@ -2208,7 +2187,7 @@ begin
             else
               gridcol.Options := gridcol.Options - [coVisible];
           if column.AsObject.Find('chartsettings', prop) then
-            gridcol.ChartSettings := prop.AsString;
+            gridcol.ChartSettings := UTF8Encode(prop.AsString);
         end;
       end;
     end;
@@ -2224,17 +2203,11 @@ begin
     end;
     if Assigned(AValue.A['mrufilters']) then
     begin
-      vLock.Init;
-      try
-        vLock.Lock;
-        FilterOptions.fMruFilters.Reset;
-        for i := 0 to AValue.A['mrufilters'].Length-1 do
-        begin
-          vFilter := AValue.A['mrufilters'].O[i];
-          FilterOptions.fMruFilters.AddItem(_ObjFast(['field', vFilter.S['field'], 'value', vFilter.S['value']]));
-        end;
-      finally
-        vLock.UnLock;
+      FilterOptions.fMruFilters.Reset;
+      for i := 0 to AValue.A['mrufilters'].Length-1 do
+      begin
+        vFilter := AValue.A['mrufilters'].O[i];
+        FilterOptions.fMruFilters.AddItem(_ObjFast(['field', vFilter.S['field'], 'value', vFilter.S['value']]));
       end;
     end;
     if AValue.AsObject.Find('sortcolumn', prop) then
@@ -2248,7 +2221,7 @@ begin
 end;
 
 {$IFNDEF windows}
-procedure GetKeyboardState( ks : TKeyBoardState );
+procedure GetKeyboardState(var ks: TKeyBoardState);
 var
   i : integer;
 begin
@@ -2306,7 +2279,6 @@ begin
         )
         and (Shift * [ssCtrl, ssAlt] = []) and (CharCode >= 32) then
       begin
-        //case Buffer[0] of
         EditColumn := FocusedColumn;
         DoEdit;
         //send first key which triggered the editor to newly created editor
@@ -2321,8 +2293,6 @@ begin
       else
         inherited WMKeyDown(Message);
     end
-    //else
-    //  inherited WMKeyDown(Message);
 end;
 
 procedure TSOGrid.Loaded;
@@ -2435,7 +2405,7 @@ begin
       pdata := GetItemData(N);
       if pdata <> nil then
       begin
-        idata := RowField(pdata^.JSONData, FieldName);
+        idata := RowField(pdata^.JSONData, UTF8Decode(FieldName));
         if idata <> nil then
           Result := idata
         else
@@ -2473,7 +2443,7 @@ end;
 procedure TSOGrid.SetGridSettings(AValue: String);
 begin
   if AValue <> '' then
-    Settings := SO(DecodeStringBase64(AValue));
+    Settings := SO(UTF8Decode(DecodeStringBase64(AValue)));
 end;
 
 procedure TSOGrid.SetFocusedRowNoClearSelection(AValue: ISuperObject; EnsureScrollIntoView: Boolean);
@@ -2522,12 +2492,12 @@ begin
   begin
     col := TSuperObject.Create;
     Result['columns'].AsArray.Add(col);
-    col.S['propertyname'] := TSOGridColumn(Header.Columns[i]).PropertyName;
-    col.S['text'] := Header.Columns[i].Text;
+    col.S['propertyname'] := UTF8Decode(TSOGridColumn(Header.Columns[i]).PropertyName);
+    col.S['text'] := UTF8Decode(Header.Columns[i].Text);
     col.I['position'] := Header.Columns[i].Position;
     col.I['width'] := Header.Columns[i].Width;
     col.B['visible'] := (coVisible in Header.Columns[i].Options);
-    col.S['chartsettings'] := TSOGridColumn(Header.Columns[i]).ChartSettings;
+    col.S['chartsettings'] := UTF8Decode(TSOGridColumn(Header.Columns[i]).ChartSettings);
     if (coFixed in Header.Columns[i].Options) and (Result.I['last_fixed_colunm_pos'] < Header.Columns[i].Position) then
       Result.I['last_fixed_colunm_pos'] := Header.Columns[i].Position;
   end;
@@ -2696,8 +2666,6 @@ begin
   end;
   _AddItem(GSConst_Find, ShortCut(Ord('F'), [ssCtrl]), @DoFindText, FPopupMenuOptions.FindTextImageIndex);
   _AddItem(GSConst_FindNext, VK_F3, @DoFindNext, FPopupMenuOptions.FindNextImageIndex);
-  {_AddItem(GSConst_FindReplace, ShortCut(Ord('H'), [ssCtrl]),
-    @DoFindReplace);}
   _AddItem('-', 0, nil);
   if (not (toReadOnly in TreeOptions.MiscOptions)) and Assigned(FOnCutToClipBoard) then
     _AddItem(GSConst_Cut, ShortCut(Ord('X'), [ssCtrl]), @DoCutToClipBoard, FPopupMenuOptions.CutToClipBoardImageIndex);
@@ -2720,13 +2688,6 @@ begin
     else
       _AddItem(GSConst_ExportAll, 0, @DoExport, FPopupMenuOptions.AllowDataExportImageIndex);
   end;
-  {if (HMPrint = 0) then
-    HMPrint := _AddItem(GSConst_Print, ShortCut(Ord('P'), [ssCtrl]), @DoPrint);
-  _AddItem('-', 0, nil);
-  HMExpAll := _AddItem(GSConst_ExpandAll, Shortcut(Ord('E'), [ssCtrl, ssShift]),
-    @DoExpandAll);
-  HMCollAll := _AddItem(GSConst_CollapseAll, Shortcut(Ord('R'), [ssCtrl, ssShift]),
-    @DoCollapseAll);}
   _AddItem('-', 0, nil);
   _AddItem(GSConst_CustomizeColumns, 0, @DoCustomizeColumns, FPopupMenuOptions.CustomizeColumnsImageIndex);
   if (csDesigning in ComponentState) or FPopupMenuOptions.ShowAdvancedColumnsCustomize then
@@ -2781,7 +2742,6 @@ begin
     //This increment the refcount of the interface
     ItemData^.JSONData := Data.AsArray[Node^.Index];
     Node^.CheckType := ctCheckBox;
-    //Node^.States:=Node^.States + [vsMultiline];
   end;
   inherited DoInitNode(ParentNode, Node, InitStates);
 end;
@@ -2941,7 +2901,7 @@ procedure TSOGrid.DoChartFillSource(aChart: TChart; aSource: TListChartSource;
     result := 1;
     if (aRow <> nil) and Header.Columns.IsValidColumn(aFlags.ValueColumnIndex) then
     begin
-      result := aRow.GetD(FindColumnByIndex(aFlags.ValueColumnIndex).PropertyName);
+      result := aRow.GetD(UTF8Decode(FindColumnByIndex(aFlags.ValueColumnIndex).PropertyName));
       if result = 0 then
         result := 1;
     end;
@@ -3053,12 +3013,8 @@ begin
 end;
 
 function TSOGrid.DoCreateEditor(Node: PVirtualNode; Column: TColumnIndex): IVTEditLink;
-
 begin
-  //Result := inherited DoCreateEditor(Node, Column);
-  // Enable generic label editing support if the application does not have own editors.
-  //if Result = nil then
-    Result := TSOStringEditLink.Create;
+  Result := TSOStringEditLink.Create;
 end;
 
 function TSOGrid.DoCompare(Node1, Node2: PVirtualNode; Column: TColumnIndex): integer;
@@ -3105,8 +3061,8 @@ begin
     begin
       if (propname<>'') and (n1 <> nil) and (n2 <> nil) then
       begin
-        d1 := n1[propname];
-        d2 := n2[propname];
+        d1 := n1[UTF8Decode(propname)];
+        d2 := n2[UTF8Decode(propname)];
         if d1=nil then d1:=SO('""');
         if d2=nil then d2:=SO('""');
         if (d1 <> nil) and (d2 <> nil) then
@@ -3116,7 +3072,7 @@ begin
             cpLess : Result := -1;
             cpEqu  : Result := 0;
             cpGreat : Result := 1;
-            cpError :  Result := strcompare(UTF8Encode(n1.S[propname]),UTF8Encode(n2.S[propname]));
+            cpError :  Result := strcompare(UTF8Encode(n1.S[UTF8Decode(propname)]),UTF8Encode(n2.S[UTF8Decode(propname)]));
           end;
         end
         else
@@ -3187,7 +3143,7 @@ begin
   while (p <> nil) do
   begin
     ASO := GetNodeSOData(p);
-    if (ASO <> nil) and (ASO.S[Keyname] = KeyValue ) then
+    if (ASO <> nil) and (ASO.S[UTF8Decode(Keyname)] = UTF8Decode(KeyValue)) then
     begin
       SetLength(Result, length(Result) + 1);
       Result[length(Result) - 1] := p;
@@ -3268,7 +3224,6 @@ begin
     begin
       SetLength(Result, length(Result) + 1);
       Result[length(Result) - 1] := p;
-      //OutputDebugString('kkk');
     end;
     p := GetNext(p,True);
 
@@ -3322,7 +3277,7 @@ begin
     b64 := inifile.readString(IniSection, Name, '');
     if b64 <> '' then
     begin
-      Settings := SO(DecodeStringBase64(b64));
+      Settings := SO(UTF8Decode(DecodeStringBase64(b64)));
     end;
   finally
     FreeAndNil(iniFile);
@@ -3360,7 +3315,7 @@ begin
       focusedField:=FocusedColumnObject.PropertyName;
       cells := TSuperObject.Create(stArray);
       for row in SelectedRows do
-        cells.AsArray.Add(row.S[focusedField]);
+        cells.AsArray.Add(row.S[UTF8Decode(focusedField)]);
       st := Join(#13#10,cells);
       ClipAdd(CF_Text, st);
 
@@ -3574,12 +3529,6 @@ begin
   FullCollapse;
 end;
 
-function TSOGrid.DoKeyAction(var CharCode: Word; var Shift: TShiftState
-  ): Boolean;
-begin
-  Result:=inherited DoKeyAction(CharCode, Shift);
-end;
-
 procedure TSOGrid.Notification(AComponent: TComponent; Operation: TOperation);
 begin
   Inherited Notification(AComponent,Operation);
@@ -3606,23 +3555,7 @@ end;
 
 function SortColumnsPosition(c1,c2:TCollectionItem):integer;
 begin
-  if (c1=Nil) or (c2=Nil) then
-  begin
-    if c1 = Nil then
-      Result := -1;
-    if c2 = Nil then
-      Result := 1;
-    if (c1=Nil) and (c2=Nil) then
-      Result := 0;
-  end
-  else
-  if TSOGridColumn(c1).tag<TSOGridColumn(c2).tag then
-    result := -1
-  else
-  if TSOGridColumn(c1).tag>TSOGridColumn(c2).tag then
-    result := 1
-  else
-    Result := 0;
+  Result := CompareValue(TSOGridColumn(c1).Tag, TSOGridColumn(c2).Tag);
 end;
 
 procedure TSOGrid.ReorderColumns;
@@ -3649,7 +3582,6 @@ var
   target : TSOGrid;
 begin
   BeginUpdate;
-  //BeginOperation;
   try
     With TSOGridEditor.Create(Application) do
     try
@@ -3704,12 +3636,6 @@ begin
   end;
 end;
 
-procedure TSOGrid.PrepareCell(var PaintInfo: TVTPaintInfo;
-  WindowOrgX, MaxWidth: integer);
-begin
-  inherited PrepareCell(PaintInfo, WindowOrgX, MaxWidth);
-end;
-
 procedure TSOGrid.DoBeforeCellPaint(aCanvas: TCanvas; aNode: PVirtualNode;
   aColumn: TColumnIndex; aCellPaintMode: TVTCellPaintMode; aCellRect: TRect;
   var aContentRect: TRect);
@@ -3750,8 +3676,6 @@ end;
 
 procedure TSOGrid.DoTextDrawing(var aPaintInfo: TVTPaintInfo;
   const aText: string; aCellRect: TRect; aDrawFormat: cardinal);
-const
-  cDark = 255;
 var
   vHue, vSaturation, vLightness: Byte;
 begin
@@ -3768,8 +3692,6 @@ begin
       aPaintInfo.Canvas.Font.Color := clBlack
     else
       aPaintInfo.Canvas.Font.Color := clWhite;
-
-    //aPaintInfo.Canvas.Font.Color := HLStoColor(vHue, cDark - vLightness, 255);
   end;
   inherited DoTextDrawing(aPaintInfo, aText, aCellRect, aDrawFormat);
 end;
@@ -3812,21 +3734,12 @@ begin
       ColumnToFind := FocusedColumn;
 
     TextToFind := FindDlg.FindText;
-    //if frDown in FindDlg.Options then
-    begin
-      DoFindNext(Sender);
-      if TextFound then
-        FindDlg.CloseDialog;
-    end;
-    //else
-    //  if DoFindLast then
-    //    FindDlg.CloseDialog;
+    DoFindNext(Sender);
+    if TextFound then
+      FindDlg.CloseDialog;
   end
   else
-    //if frDown in FindDlg.Options then
     DoFindNext(Sender);
-  //else
-  //DoFindPrior(Sender);
 end;
 
 procedure TSOGrid.DoFindText(Sender: TObject);
@@ -3849,6 +3762,7 @@ var
   begin
     txt := LowerCase(txt);
     Result := -1;
+    cellTxt := '';
     if FColumnToFind >= 0 then
     begin
       DoGetText(node, FColumnToFind, ttNormal, cellTxt);
@@ -3941,7 +3855,6 @@ begin
     ReplaceDialog := TReplaceDialog.Create(Self);
   try
     ReplaceDialog.Options := [frDown, frDisableUpDown, frReplace, frReplaceAll,frEntireScope];
-    //ReplaceDialog.OnReplace := ReplaceDialog1Replace;
     if EditLink<>Nil  then
       ReplaceDialog.FindText :=  (EditLink as TStringEditLink).Edit.Text
     else
@@ -4048,7 +3961,7 @@ begin
     begin
       if (coVisible in Header.Columns[i].Options) or (not aColumnsVisibleOnly) then
       begin
-        value := Row[TSOGridColumn(Header.Columns[i]).PropertyName];
+        value := Row[UTF8Decode(TSOGridColumn(Header.Columns[i]).PropertyName)];
         if (value<>Nil) and not ObjectIsNull((value)) then
         begin
           if values.DataType in [stInt,stDouble] then
@@ -4205,13 +4118,13 @@ begin
           PropertyName:=TSOGridColumn(Header.Columns.Items[Column]).PropertyName;
           //standalone grid
           NewCellData := TSuperObject.Create(UTF8Decode(AText));
-          RowData[PropertyName] := NewCellData;
+          RowData[UTF8Decode(PropertyName)] := NewCellData;
         end
         else
         begin
           PropertyName:=DefaultText;
           NewCellData := TSuperObject.Create(UTF8Decode(AText));
-          RowData[DefaultText] := NewCellData;
+          RowData[UTF8Decode(DefaultText)] := NewCellData;
         end;
       end;
     end;
@@ -4388,11 +4301,6 @@ begin
   result.Internal.Parent := fGrid;
 end;
 
-constructor TSOStringEditLink.Create;
-begin
-  inherited Create;
-end;
-
 destructor TSOStringEditLink.Destroy;
 begin
   fControl.Free;
@@ -4438,13 +4346,13 @@ begin
     vDoc := fGrid.GetNodeSOData(fNode);
     if (vCol = nil) or (vDoc = nil) or (vDoc.AsObject = nil) then
       Exit;
-    vCur := vDoc.S[vCol.PropertyName];
+    vCur := vDoc.S[UTF8Decode(vCol.PropertyName)];
     vAborted := False;
     fGrid.DoEditValidated(vCol, vCur, vNew, vAborted);
     if vAborted or not StillCurrent then
       Exit;
     if VarIsNull(vNew) then
-      vDoc.O[vCol.PropertyName] := nil
+      vDoc.O[UTF8Decode(vCol.PropertyName)] := nil
     else
       fGrid.Text[fNode, fColumn] := VarToStr(vNew);
   finally

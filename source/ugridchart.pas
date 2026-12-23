@@ -6,6 +6,8 @@
 unit ugridchart;
 
 {$mode objfpc}{$H+}
+{$warn 6058 off} // appel "inline" non integre : information du compilateur, sans action possible
+{$warn 5089 off}
 
 interface
 
