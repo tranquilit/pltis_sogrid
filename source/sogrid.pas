@@ -978,6 +978,47 @@ begin
     aLang, vDir, 'sogrid.po', 'sogrid');
 end;
 
+// PropertyName is a path (e.g. 'host.name')
+// - if the path leads to nothing, it is used as a plain key: superobject can't
+// parse some names, such as those having spaces
+function RowField(const aRow: ISuperObject; const aName: string): ISuperObject;
+var
+  vName: UnicodeString;
+begin
+  result := nil;
+  if (aRow = nil) or (aRow.AsObject = nil) then
+    Exit;
+  vName := UTF8Decode(aName);
+  result := aRow.O[vName];
+  if result = nil then
+    result := aRow.AsObject[vName];
+end;
+
+function RowFieldText(const aRow: ISuperObject; const aName: string): string;
+var
+  vField: ISuperObject;
+begin
+  vField := RowField(aRow, aName);
+  if vField <> nil then
+    result := UTF8Encode(vField.AsString)
+  else
+    result := '';
+end;
+
+// write the value at the same place where RowField() reads it
+procedure SetRowField(const aRow: ISuperObject; const aName: string; const aValue: ISuperObject);
+var
+  vName: UnicodeString;
+begin
+  if (aRow = nil) or (aRow.AsObject = nil) then
+    Exit;
+  vName := UTF8Decode(aName);
+  if (aRow.O[vName] = nil) and (aRow.AsObject[vName] <> nil) then
+    aRow.AsObject[vName] := aValue
+  else
+    aRow.O[vName] := aValue;
+end;
+
 { TSOGridChartMostUsedValues }
 
 constructor TSOGridChartMostUsedValues.Create;
@@ -1113,7 +1154,7 @@ procedure TSOGridFilterOptions.ApplyFilters;
     vText: RawUtf8;
   begin
     result := False;
-    vText := UTF8Encode(aData.S[UTF8Decode(aField)]);
+    vText := RowFieldText(aData, aField);
     for vObj in fFilters.Objects do
       if (vObj^.U['field'] = aField) and IsMatching(vObj^.U['value'], vText) then
         Exit(True);
@@ -1541,7 +1582,7 @@ procedure TSOHeaderPopupMenu.FillPopupMenu;
       vData := aGrid.GetNodeSOData(vNode);
       if Assigned(vData) then
       begin
-        vValue := StringToUtf8(UTF8Encode(vData.S[UTF8Decode(vColumn.PropertyName)]));
+        vValue := StringToUtf8(RowFieldText(vData, vColumn.PropertyName));
         vJson.Clear;
         if vJson.InitJson(vValue, JSON_FAST_FLOAT) and (vJson.Kind = dvArray) then
         begin
@@ -1896,14 +1937,6 @@ begin
 end;
 
 { TSOGrid }
-
-function RowField(const aRow: ISuperObject; const aName: UnicodeString): ISuperObject;
-begin
-  if (aRow <> nil) and (aRow.AsObject <> nil) then
-    result := aRow.AsObject[aName]
-  else
-    result := nil;
-end;
 
 procedure ClipAdd(aFormat: TClipboardFormat; const aText: RawByteString);
 var
@@ -2410,7 +2443,7 @@ begin
       pdata := GetItemData(N);
       if pdata <> nil then
       begin
-        idata := RowField(pdata^.JSONData, UTF8Decode(FieldName));
+        idata := RowField(pdata^.JSONData, FieldName);
         if idata <> nil then
           Result := idata
         else
@@ -2553,7 +2586,7 @@ begin
       RowData := ItemData^.JSONData;
       if RowData <> nil then
       begin
-        CellData := RowField(RowData, Utf8Decode(propertyName));
+        CellData := RowField(RowData, propertyName);
         if CellData <> nil then
           CellText := UTF8Encode(CellData.AsString)
         else
@@ -2902,13 +2935,15 @@ procedure TSOGrid.DoChartFillSource(aChart: TChart; aSource: TListChartSource;
   end;
 
   function Compute(aRow: ISuperObject): Double;
+  var
+    vField: ISuperObject;
   begin
     result := 1;
     if (aRow <> nil) and Header.Columns.IsValidColumn(aFlags.ValueColumnIndex) then
     begin
-      result := aRow.GetD(UTF8Decode(FindColumnByIndex(aFlags.ValueColumnIndex).PropertyName));
-      if result = 0 then
-        result := 1;
+      vField := RowField(aRow, FindColumnByIndex(aFlags.ValueColumnIndex).PropertyName);
+      if (vField <> nil) and (vField.AsDouble <> 0) then
+        result := vField.AsDouble;
     end;
   end;
 
@@ -3066,8 +3101,8 @@ begin
     begin
       if (propname<>'') and (n1 <> nil) and (n2 <> nil) then
       begin
-        d1 := n1[UTF8Decode(propname)];
-        d2 := n2[UTF8Decode(propname)];
+        d1 := RowField(n1, propname);
+        d2 := RowField(n2, propname);
         if d1=nil then d1:=SO('""');
         if d2=nil then d2:=SO('""');
         if (d1 <> nil) and (d2 <> nil) then
@@ -3077,7 +3112,7 @@ begin
             cpLess : Result := -1;
             cpEqu  : Result := 0;
             cpGreat : Result := 1;
-            cpError :  Result := strcompare(UTF8Encode(n1.S[UTF8Decode(propname)]),UTF8Encode(n2.S[UTF8Decode(propname)]));
+            cpError :  Result := strcompare(RowFieldText(n1, propname), RowFieldText(n2, propname));
           end;
         end
         else
@@ -3320,7 +3355,7 @@ begin
       focusedField:=FocusedColumnObject.PropertyName;
       cells := TSuperObject.Create(stArray);
       for row in SelectedRows do
-        cells.AsArray.Add(row.S[UTF8Decode(focusedField)]);
+        cells.AsArray.Add(UTF8Decode(RowFieldText(row, focusedField)));
       st := Join(#13#10,cells);
       ClipAdd(CF_Text, st);
 
@@ -3975,7 +4010,7 @@ begin
     begin
       if (coVisible in Header.Columns[i].Options) or (not aColumnsVisibleOnly) then
       begin
-        value := Row[UTF8Decode(TSOGridColumn(Header.Columns[i]).PropertyName)];
+        value := RowField(Row, TSOGridColumn(Header.Columns[i]).PropertyName);
         if (value<>Nil) and not ObjectIsNull((value)) then
         begin
           if values.DataType in [stInt,stDouble] then
@@ -3995,8 +4030,10 @@ function TSOGrid.ContentToJson(aSource: TVSTTextSourceType;
   aColumnsVisibleOnly: Boolean): RawUtf8;
 var
   json: RawUtf8;
-  rows: PDocVariantData;
-  cols, res: TDocVariantData;
+  rows, row: PDocVariantData;
+  cols, reduced, res: TDocVariantData;
+  colname: RawUtf8;
+  value: Variant;
   col: TSOGridColumn;
   c: Integer;
 begin
@@ -4014,8 +4051,20 @@ begin
     if ((coVisible in col.Options) or not aColumnsVisibleOnly) then
       cols.AddItemText(col.PropertyName);
   end;
-  res.InitFast();
-  rows^.Reduce(cols.ToRawUtf8DynArray, False, res);
+  res.InitArray([], JSON_FAST_FLOAT);
+  for row in rows^.Objects do
+  begin
+    reduced.InitFast(dvObject);
+    for colname in cols.ToRawUtf8DynArray do
+      // same rule as RowField(): path first, then plain key
+      if row^.GetValueByPath(colname, value) then
+        reduced.SetValueByPath(colname, value, True)
+      else if row^.GetValueIndex(colname) >= 0 then
+        reduced.AddValue(colname, row^.Value[colname]);
+    if reduced.Count > 0 then
+      res.AddItem(Variant(reduced));
+    reduced.Clear;
+  end;
   result := res.ToJson;
 end;
 
@@ -4153,8 +4202,8 @@ begin
         begin
           PropertyName:=TSOGridColumn(Header.Columns.Items[Column]).PropertyName;
           //standalone grid
-          NewCellData := TextToCellData(AText, RowData[UTF8Decode(PropertyName)]);
-          RowData[UTF8Decode(PropertyName)] := NewCellData;
+          NewCellData := TextToCellData(AText, RowField(RowData, PropertyName));
+          SetRowField(RowData, PropertyName, NewCellData);
         end
         else
         begin
@@ -4383,7 +4432,7 @@ begin
     vDoc := fGrid.GetNodeSOData(fNode);
     if (vCol = nil) or (vDoc = nil) or (vDoc.AsObject = nil) then
       Exit;
-    vCur := vDoc.S[UTF8Decode(vCol.PropertyName)];
+    vCur := UTF8Decode(RowFieldText(vDoc, vCol.PropertyName));
     vAborted := False;
     fGrid.DoEditValidated(vCol, vCur, vNew, vAborted);
     if vAborted or not StillCurrent then
@@ -4393,7 +4442,7 @@ begin
       (VarToStr(vNew) = VarToStr(fInitialValue)) then
       Exit;
     if VarIsNull(vNew) then
-      vDoc.O[UTF8Decode(vCol.PropertyName)] := nil
+      SetRowField(vDoc, vCol.PropertyName, nil)
     else
       fGrid.Text[fNode, fColumn] := VarToStr(vNew);
   finally
