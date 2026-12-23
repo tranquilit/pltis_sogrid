@@ -536,6 +536,9 @@ type
     // - each item that has the POPUP_ITEM_TAG public constant as its Tag value, will be removed
     // - it is called in DoExit
     procedure CleanPopupMenu; virtual;
+    /// rows used by ContentToCsv and ContentToJson
+    // - tstVisible returns only the rows not hidden by filters, in the display order
+    function RowsForExport(aSource: TVSTTextSourceType): ISuperObject;
 
     //gestion affichage multiselection
     procedure DoBeforeCellPaint(aCanvas: TCanvas; aNode: PVirtualNode;
@@ -1208,6 +1211,9 @@ begin
       vData := fGrid.GetNodeSOData(vNode);
       if Assigned(vData) and not fGrid.DoNodeFiltering(vNode) then
         fGrid.IsVisible[vNode] := IsRowMatching(vData);
+      // hidden rows must not be deleted, copied or exported with the selection
+      if not fGrid.IsVisible[vNode] then
+        fGrid.Selected[vNode] := False;
       vNode := fGrid.GetNext(vNode);
     end;
   finally
@@ -3973,6 +3979,28 @@ begin
   Until not FileExists(Result);
 end;
 
+function TSOGrid.RowsForExport(aSource: TVSTTextSourceType): ISuperObject;
+var
+  vNode: PVirtualNode;
+begin
+  case aSource of
+    tstAll, tstInitialized:
+      result := Data;
+    tstVisible:
+      begin
+        result := TSuperObject.Create(stArray);
+        vNode := GetFirstVisible;
+        while vNode <> nil do
+        begin
+          result.AsArray.Add(GetNodeSOData(vNode));
+          vNode := GetNextVisible(vNode);
+        end;
+      end;
+  else
+    result := SelectedRows;
+  end;
+end;
+
 function TSOGrid.ContentToCsv(aSource: TVSTTextSourceType;
   const aSeparator: string; aColumnsVisibleOnly: Boolean;
   aColumnsTranslated: Boolean): RawUtf8;
@@ -3980,10 +4008,7 @@ var
   values,Row,Rows,value:ISuperObject;
   i:Integer;
 begin
-  if aSource in [tstAll,tstInitialized,tstVisible] then
-    Rows := Data
-  else
-    Rows := SelectedRows;
+  Rows := RowsForExport(aSource);
 
   result :='';
 
@@ -3994,9 +4019,10 @@ begin
     if (coVisible in Header.Columns[i].Options) or (not aColumnsVisibleOnly) then
     begin
       if aColumnsTranslated then
-        values.AsArray.Add('"'+UTF8Decode(TSOGridColumn(Header.Columns[i]).Text)+'"')
+        values.AsArray.Add(UTF8Decode(AnsiQuotedStr(StringReplace(TSOGridColumn(Header.Columns[i]).Text,
+          TSOGridFilterOptions.DownArrow, '', [rfReplaceAll]), '"')))
       else
-        values.AsArray.Add('"'+UTF8Decode(TSOGridColumn(Header.Columns[i]).PropertyName)+'"');
+        values.AsArray.Add(UTF8Decode(AnsiQuotedStr(TSOGridColumn(Header.Columns[i]).PropertyName, '"')));
     end;
   end;
   Result := Result+Join(aSeparator,values)+LineEnding;
@@ -4013,7 +4039,7 @@ begin
         value := RowField(Row, TSOGridColumn(Header.Columns[i]).PropertyName);
         if (value<>Nil) and not ObjectIsNull((value)) then
         begin
-          if values.DataType in [stInt,stDouble] then
+          if value.DataType in [stInt,stDouble,stCurrency] then
             values.AsArray.Add(value.AsString)
           else
             values.AsArray.Add(UTF8Decode(AnsiQuotedStr(UTF8Encode(value.AsString),'"')))
@@ -4029,6 +4055,7 @@ end;
 function TSOGrid.ContentToJson(aSource: TVSTTextSourceType;
   aColumnsVisibleOnly: Boolean): RawUtf8;
 var
+  exported: ISuperObject;
   json: RawUtf8;
   rows, row: PDocVariantData;
   cols, reduced, res: TDocVariantData;
@@ -4037,12 +4064,10 @@ var
   col: TSOGridColumn;
   c: Integer;
 begin
-  if (aSource in [tstAll, tstInitialized, tstVisible]) and (Data = nil) then
+  exported := RowsForExport(aSource);
+  if exported = nil then
     Exit('[]');
-  if aSource in [tstAll, tstInitialized, tstVisible] then
-    json := SynUnicodeToUtf8(Data.AsJSon)
-  else
-    json := SynUnicodeToUtf8(SelectedRows.AsJSon);
+  json := SynUnicodeToUtf8(exported.AsJSon);
   rows := _Safe(_JsonFastFloat(json));
   cols.InitArray([], JSON_FAST_FLOAT);
   for c := 0 to Header.Columns.Count-1 do
