@@ -178,8 +178,7 @@ type
     DefaultSort = gfsMostUsedValues;
     DownArrow = ' ↓';
   protected
-    class var fMruFilters: TDocVariantData;
-    class procedure InitClass;
+    fMruFilters: TDocVariantData;
     /// clear DownArrow mark of all header columns
     procedure ClearHeaderArrows;
   public
@@ -1011,7 +1010,9 @@ end;
 // write the value at the same place where RowField() reads it
 procedure SetRowField(const aRow: ISuperObject; const aName: string; const aValue: ISuperObject);
 var
-  vName: UnicodeString;
+  vName, vPath: UnicodeString;
+  vParent: ISuperObject;
+  i: Integer;
 begin
   if (aRow = nil) or (aRow.AsObject = nil) then
     Exit;
@@ -1019,7 +1020,18 @@ begin
   if (aRow.O[vName] = nil) and (aRow.AsObject[vName] <> nil) then
     aRow.AsObject[vName] := aValue
   else
+  begin
+    // superobject can't write below a null value: turn it into an object
+    for i := 2 to Length(vName) - 1 do
+      if vName[i] = '.' then
+      begin
+        vPath := Copy(vName, 1, i - 1);
+        vParent := aRow.O[vPath];
+        if (vParent <> nil) and (vParent.DataType = stNull) then
+          aRow.O[vPath] := TSuperObject.Create(stObject);
+      end;
     aRow.O[vName] := aValue;
+  end;
 end;
 
 { TSOGridChartMostUsedValues }
@@ -1049,11 +1061,6 @@ end;
 
 { TSOGridFilterOptions }
 
-class procedure TSOGridFilterOptions.InitClass;
-begin
-  fMruFilters.InitArray([], JSON_FAST_FLOAT);
-end;
-
 procedure TSOGridFilterOptions.ClearHeaderArrows;
 var
   v1: Integer;
@@ -1071,6 +1078,7 @@ begin
   inherited Create;
   fGrid := aGrid;
   fFilters.InitArray([], JSON_FAST_FLOAT);
+  fMruFilters.InitArray([], JSON_FAST_FLOAT);
   fCaseInsensitive := DefaultCaseInsensitive;
   fDisplayedCount := DefaultDisplayedCount;
   fEnabled := DefaultEnabled;
@@ -1087,6 +1095,9 @@ begin
       fFilters.Reset;
       if not self.fFilters.IsVoid then
         fFilters.InitCopy(Variant(self.fFilters), JSON_[mDefault]);
+      fMruFilters.Reset;
+      if not self.fMruFilters.IsVoid then
+        fMruFilters.InitCopy(Variant(self.fMruFilters), JSON_[mDefault]);
       CaseInsensitive := self.CaseInsensitive;
       DisplayedCount := self.DisplayedCount;
       Enabled := self.Enabled;
@@ -1246,8 +1257,8 @@ begin
   begin
     if vObj^.U['field'] = aFieldName then
     begin
-      if (fCaseInsensitive and SameStr(vObj^.S['value'], vStr))
-        or (not fCaseInsensitive and SameText(vObj^.S['value'], vStr)) then
+      if (fCaseInsensitive and SameText(vObj^.S['value'], vStr))
+        or (not fCaseInsensitive and SameStr(vObj^.S['value'], vStr)) then
         Exit;
     end;
   end;
@@ -2545,18 +2556,13 @@ begin
     if (coFixed in Header.Columns[i].Options) and (Result.I['last_fixed_colunm_pos'] < Header.Columns[i].Position) then
       Result.I['last_fixed_colunm_pos'] := Header.Columns[i].Position;
   end;
-  if not FilterOptions.Filters.IsVoid then
-  begin
-    Result['filters'] := TSuperObject.Create(stArray);
-    for vObj in FilterOptions.Filters.Objects do
-      Result.A['filters'].Add(SO(['field', vObj^.S['field'], 'value', vObj^.S['value']]));
-  end;
-  if not FilterOptions.fMruFilters.IsVoid then
-  begin
-    Result['mrufilters'] := TSuperObject.Create(stArray);
-    for vObj in FilterOptions.fMruFilters.Objects do
-      Result.A['mrufilters'].Add(SO(['field', vObj^.S['field'], 'value', vObj^.S['value']]));
-  end;
+  // always written, even if empty, otherwise SetSettings would keep the current ones
+  Result['filters'] := TSuperObject.Create(stArray);
+  for vObj in FilterOptions.Filters.Objects do
+    Result.A['filters'].Add(SO(['field', vObj^.S['field'], 'value', vObj^.S['value']]));
+  Result['mrufilters'] := TSuperObject.Create(stArray);
+  for vObj in FilterOptions.fMruFilters.Objects do
+    Result.A['mrufilters'].Add(SO(['field', vObj^.S['field'], 'value', vObj^.S['value']]));
 end;
 
 procedure TSOGrid.SetColumnToFind(AValue: integer);
@@ -2741,11 +2747,17 @@ end;
 procedure TSOGrid.CleanPopupMenu;
 var
   i: Integer;
+  vItem: TMenuItem;
 begin
   if Assigned(PopupMenu) then
     for i := PopupMenu.Items.Count-1 downto 0 do
       if PopupMenu.Items[i].Tag = POPUP_ITEM_TAG then
+      begin
+        vItem := PopupMenu.Items[i];
         PopupMenu.Items.Delete(i);
+        // the item may be the one being clicked, so it can't be freed right now
+        Application.ReleaseComponent(vItem);
+      end;
 end;
 
 destructor TSOGrid.Destroy;
@@ -2973,7 +2985,8 @@ var
   vColumn: TSOGridColumn;
   vObj: PDocVariantData;
   vLabels: TDocVariantData;
-  vIndex, vMostUsedCount, vOthersCount: Integer;
+  vIndex, vMostUsedCount: Integer;
+  vOthersCount: Double;
   vValue: RawUtf8;
   vNodes: TVTVirtualNodeEnumeration;
   vNode: PVirtualNode;
@@ -2984,7 +2997,7 @@ begin
   if Self.SelectedCount > 1 then
     vNodes := SelectedNodes
   else
-    vNodes := Self.Nodes;
+    vNodes := Self.VisibleNodes;
 
   for vNode in vNodes do
   begin
@@ -3012,7 +3025,7 @@ begin
       if vMostUsedCount <= aFlags.MostUsedValues.Count then
         AddSource(vColumn, 0, vObj^.D['count'], vObj^.S['field'])
       else
-        Inc(vOthersCount);
+        vOthersCount := vOthersCount + vObj^.D['count'];
     end
     else
       AddSource(vColumn, 0, vObj^.D['count'], vObj^.S['field']);
@@ -3228,12 +3241,18 @@ var
   i: integer;
   ANode: PVirtualNode;
   ANodesArray: TNodeArray;
+  PrevReadOnly: Boolean;
 
 begin
   if not Assigned(SOArray) then
     Exit;
 
-  if Data <> Nil then
+  if Data = Nil then
+    Exit;
+  // DeleteNode does nothing if the tree is read only
+  PrevReadOnly := toReadOnly in TreeOptions.MiscOptions;
+  TreeOptions.MiscOptions := TreeOptions.MiscOptions - [toReadOnly];
+  try
     for ToDelete in SOArray do begin
       //Remove from SO backend
       for i := data.AsArray.Length-1 downto 0  do
@@ -3245,6 +3264,10 @@ begin
       for ANode in ANodesArray do
         DeleteNode(ANode,ANode=ANodesArray[Length(ANodesArray)-1]);
     end;
+  finally
+    if PrevReadOnly then
+      TreeOptions.MiscOptions := TreeOptions.MiscOptions + [toReadOnly];
+  end;
 end;
 
 procedure TSOGrid.DeleteSelectedRows;
@@ -3432,8 +3455,7 @@ end;
 
 procedure TSOGrid.DoDeleteRows(Sender: TObject);
 var
-  sel, todelete: ISuperObject;
-  i: integer;
+  todelete: ISuperObject;
   newFocusedNode:PVirtualNode;
   ANodes:TNodeArray;
 
@@ -3458,18 +3480,8 @@ begin
         if length(ANodes)>0 then
           newFocusedNode := ANodes[0];
         if newFocusedNode <> Nil then
-          newFocusedNode:=GetPrevious(newFocusedNode);
-        for sel in todelete do
-        begin
-          //standalone grid
-          for i := 0 to Data.AsArray.Length - 1 do
-            if Data.AsArray[i] = sel then
-            begin
-              Data.AsArray.Delete(i);
-              break;
-            end;
-        end;
-        DeleteSelectedNodes;
+          newFocusedNode:=GetPreviousVisible(newFocusedNode);
+        DeleteRows(todelete);
       end;
       if newFocusedNode<>Nil then
       begin
@@ -3551,7 +3563,8 @@ begin
         with Header.Columns[vIndex] as TSOGridColumn do
         begin
           if coVisible in Options then
-            vChartForm.PieValuesCombo.Items.Add(Text + ' (' + Utf8ToString(PropertyName) + ')');
+            vChartForm.PieValuesCombo.Items.AddObject(Text + ' (' + Utf8ToString(PropertyName) + ')',
+              TObject(PtrInt(vIndex))); // see PieValuesIndexAsColumnIndex
         end;
       end;
       vChartForm.MostUsedCheckbox.Checked := ChartOptions.MostUsedValues.Enabled;
@@ -3823,6 +3836,8 @@ var
     else
       for i := 0 to Header.Columns.Count - 1 do
       begin
+        if not (coVisible in Header.Columns[i].Options) then
+          Continue;
         DoGetText(node, i, ttNormal, cellTxt);
         if not (frWholeWord in FindDlg.Options) and (pos(txt, LowerCase(cellTxt)) > 0) or
           (txt = LowerCase(cellTxt)) then
@@ -4344,6 +4359,7 @@ procedure TSOStringEditLink.EditKeyDown(Sender: TObject; var Key: Word; Shift: T
 var
   CanAdvance: Boolean;
   vGrid: TSOGrid;
+  vColumn: TColumnIndex;
 begin
   CanAdvance := True;
   case Key of
@@ -4366,10 +4382,15 @@ begin
         // changing FocusedColumn cancels the edition, so validate it before
         vGrid := fGrid; // EndEditNode may free Self
         if ((Shift = []) or (Shift = [ssShift])) and vGrid.EndEditNode then
-          if (Shift = []) and (vGrid.FocusedColumn < vGrid.Header.Columns.Count-1) then
-            vGrid.FocusedColumn := vGrid.FocusedColumn + 1
-          else if (Shift = [ssShift]) and (vGrid.FocusedColumn > 0) then
-            vGrid.FocusedColumn := vGrid.FocusedColumn - 1;
+        begin
+          // next column as displayed, which is not always the next index
+          if Shift = [] then
+            vColumn := vGrid.Header.Columns.GetNextVisibleColumn(vGrid.FocusedColumn, True)
+          else
+            vColumn := vGrid.Header.Columns.GetPreviousVisibleColumn(vGrid.FocusedColumn, True);
+          if vColumn <> InvalidColumn then
+            vGrid.FocusedColumn := vColumn;
+        end;
         Key := 0;
       end;
     VK_UP,
@@ -4650,8 +4671,5 @@ begin
   except
   end;
 end;
-
-initialization
-  TSOGridFilterOptions.InitClass;
 
 end.
