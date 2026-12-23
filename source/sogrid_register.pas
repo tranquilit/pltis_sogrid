@@ -11,7 +11,7 @@ interface
 
 uses
   Classes, SysUtils,
-  LCLProc, LCLType, LMessages, LResources,
+  LCLProc, LCLType, LResources,
   LazIDEIntf, PropEdits, ComponentEditors,TypInfo,
   sogrid;
 
@@ -38,7 +38,7 @@ procedure Register;
 implementation
 
 uses sogrideditor,forms,
-  controls,Dialogs,soutils,clipbrd,superobject;
+  controls,Dialogs,clipbrd,superobject;
 
 procedure Register;
 begin
@@ -127,8 +127,9 @@ begin
     1: Result := 'Edit columns...';
     2: Result := 'Create missing columns from sample data';
     3: Result := 'Load grid settings from inifile...';
+  else
+    Result := '';
   end;
-
 end;
 
 function TSOGridComponentEditor.GetVerbCount: Integer;
