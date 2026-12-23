@@ -352,6 +352,7 @@ type
     fGrid: TSOGrid;
     fNode: PVirtualNode;
     fColumn: Integer;
+    fInitialValue: Variant;          // control value before any user change
     FTextBounds: TRect;              // Smallest rectangle around the text.
   protected
     procedure EditKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState); virtual;
@@ -1084,17 +1085,6 @@ end;
 
 procedure TSOGridFilterOptions.ApplyFilters;
 
-  procedure SetNodeVisible(aNode: PVirtualNode; aInclude: Boolean);
-  begin
-    if not fGrid.DoNodeFiltering(aNode) then
-    begin
-      if aInclude then
-        Include(aNode^.States, vsVisible)
-      else
-        Exclude(aNode^.States, vsVisible);
-    end;
-  end;
-
   function IsMatching(const aPattern, aText: RawUtf8): Boolean;
   var
     vJson: TDocVariantData;
@@ -1116,58 +1106,72 @@ procedure TSOGridFilterOptions.ApplyFilters;
       result := True;
   end;
 
+  // values of a same column are combined with OR
+  function IsColumnMatching(const aField: RawUtf8; const aData: ISuperObject): Boolean;
+  var
+    vObj: PDocVariantData;
+    vText: RawUtf8;
+  begin
+    result := False;
+    vText := UTF8Encode(aData.S[UTF8Decode(aField)]);
+    for vObj in fFilters.Objects do
+      if (vObj^.U['field'] = aField) and IsMatching(vObj^.U['value'], vText) then
+        Exit(True);
+  end;
+
+  // columns are combined with AND
+  function IsRowMatching(const aData: ISuperObject): Boolean;
+  var
+    vObj: PDocVariantData;
+  begin
+    result := True;
+    for vObj in fFilters.Objects do
+      if (fGrid.FindColumnByPropertyName(vObj^.U['field']) <> nil) and
+        not IsColumnMatching(vObj^.U['field'], aData) then
+        Exit(False);
+  end;
+
+  // add an DownArrow in header column text, if there are filters for this column
+  procedure AddHeaderArrows;
+  var
+    vObj: PDocVariantData;
+    vColumn: TSOGridColumn;
+  begin
+    for vObj in fFilters.Objects do
+    begin
+      vColumn := fGrid.FindColumnByPropertyName(vObj^.U['field']);
+      if (vColumn <> nil) and (Pos(DownArrow, vColumn.Text) = 0) then
+      begin
+        vColumn.Text := vColumn.Text + DownArrow;
+        fShowAutoFilters := True;
+      end;
+    end;
+  end;
+
 var
   vData: ISuperObject;
-  vObj: PDocVariantData;
   vNode: PVirtualNode;
-  vColumn: TSOGridColumn;
-  vPropertyName: RawUtf8;
+  vAutoOptions: TVTAutoOptions;
 begin
   ClearHeaderArrows;
   vNode := fGrid.GetFirst;
-  while vNode <> nil do
-  begin
-    vData := fGrid.GetNodeSOData(vNode);
-    if Assigned(vData) then
+  if vNode <> nil then
+    AddHeaderArrows;
+  // filtering doesn't change the order, so avoid a useless sort in EndUpdate
+  vAutoOptions := fGrid.TreeOptions.AutoOptions;
+  fGrid.TreeOptions.AutoOptions := vAutoOptions - [toAutoSort];
+  fGrid.BeginUpdate;
+  try
+    while vNode <> nil do
     begin
-      if fFilters.Count > 0 then
-      begin
-        SetNodeVisible(vNode, False);
-        vPropertyName := '';
-        for vObj in fFilters.Objects do
-        begin
-          vColumn := fGrid.FindColumnByPropertyName(vObj^.U['field']);
-          if vColumn = nil then
-            Continue;
-          if vPropertyName = '' then
-            vPropertyName := vColumn.PropertyName;
-          if vPropertyName = vColumn.PropertyName then
-          begin
-            if IsMatching(vObj^.U['value'], UTF8Encode(vData.S[UTF8Decode(vObj^.U['field'])])) then
-              SetNodeVisible(vNode, True)
-          end
-          else
-          begin
-            if vsVisible in vNode^.States then
-            begin
-              if IsMatching(vObj^.U['value'], UTF8Encode(vData.S[UTF8Decode(vObj^.U['field'])])) then
-                SetNodeVisible(vNode, True)
-              else
-                SetNodeVisible(vNode, False);
-            end;
-          end;
-          // add an DownArrow in header column text, if there are filters for this column
-          if Pos(DownArrow, vColumn.Text) = 0 then
-          begin
-            vColumn.Text := vColumn.Text + DownArrow;
-            fShowAutoFilters := True;
-          end;
-        end;
-      end
-      else
-        SetNodeVisible(vNode, True);
+      vData := fGrid.GetNodeSOData(vNode);
+      if Assigned(vData) and not fGrid.DoNodeFiltering(vNode) then
+        fGrid.IsVisible[vNode] := IsRowMatching(vData);
+      vNode := fGrid.GetNext(vNode);
     end;
-    vNode := fGrid.GetNext(vNode);
+  finally
+    fGrid.EndUpdate;
+    fGrid.TreeOptions.AutoOptions := vAutoOptions;
   end;
   fGrid.Invalidate;
   if (fGrid.FocusedNode = nil) or not (vsVisible in fGrid.FocusedNode^.States) then
@@ -3798,6 +3802,15 @@ begin
     p := FocusedNode;
     TextFound := False;
 
+    // hidden (filtered) nodes are never reached, so they can't be a start point
+    if (FStartSearchNode <> nil) and not FullyVisible[FStartSearchNode] then
+      FStartSearchNode := nil;
+    if (p <> nil) and not FullyVisible[p] then
+    begin
+      p := GetFirstVisible;
+      FocusedNode := p;
+    end;
+
     if p <> nil then
     begin
       //depart de recherche. teste la ligne en cours
@@ -3814,9 +3827,9 @@ begin
 
       //on teste a partir du suivant
       if (FindDlg <> Nil) and not (frDown in FindDlg.Options) then
-        P := GetPrevious(P)
+        P := GetPreviousVisible(P)
       else
-        P := GetNext(P);
+        P := GetNextVisible(P);
 
       while (p <> nil) and (p <> FStartSearchNode) do
       begin
@@ -3832,16 +3845,16 @@ begin
 
         //on teste a partir du suivant
         if (FindDlg <> Nil) and not (frDown in FindDlg.Options) then
-          P := GetPrevious(P)
+          P := GetPreviousVisible(P)
         else
-          P := GetNext(P);
+          P := GetNextVisible(P);
 
         // on reboucle sur le debut
         if p = nil then
           if (FindDlg <> Nil) and not (frDown in FindDlg.Options) then
-            P := GetLast(Nil)
+            P := GetLastVisible
           else
-            P := GetFirst(False);
+            P := GetFirstVisible;
       end;
     end;
     FStartSearchNode := nil;
@@ -4096,6 +4109,28 @@ begin
 end;
 
 
+// returns aText using the same JSON type as aCurrent, or a string if it is not possible
+function TextToCellData(const aText: string; const aCurrent: ISuperObject): ISuperObject;
+const
+  NUMBERS = [stInt, stDouble, stCurrency];
+var
+  vText: UnicodeString;
+  vInt: Int64;
+begin
+  vText := UTF8Decode(aText);
+  if (aCurrent <> nil) and not (aCurrent.DataType in [stNull, stString]) then
+  begin
+    result := TSuperObject.ParseString(PWideChar(vText), True, False);
+    if (result <> nil) and
+      ((result.DataType = aCurrent.DataType) or
+       ((result.DataType in NUMBERS) and (aCurrent.DataType in NUMBERS))) and
+      // the parser does not detect integer overflows
+      ((result.DataType <> stInt) or TryStrToInt64(aText, vInt)) then
+      Exit;
+  end;
+  result := TSuperObject.Create(vText);
+end;
+
 procedure TSOGrid.DoNewText(Node: PVirtualNode; Column: TColumnIndex;
   const AText: string);
 var
@@ -4118,7 +4153,7 @@ begin
         begin
           PropertyName:=TSOGridColumn(Header.Columns.Items[Column]).PropertyName;
           //standalone grid
-          NewCellData := TSuperObject.Create(UTF8Decode(AText));
+          NewCellData := TextToCellData(AText, RowData[UTF8Decode(PropertyName)]);
           RowData[UTF8Decode(PropertyName)] := NewCellData;
         end
         else
@@ -4234,6 +4269,7 @@ end;
 procedure TSOStringEditLink.EditKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
 var
   CanAdvance: Boolean;
+  vGrid: TSOGrid;
 begin
   CanAdvance := True;
   case Key of
@@ -4253,16 +4289,13 @@ begin
       end;
     VK_TAB:
       begin
-        if Shift = [] then
-          if (fGrid.FocusedColumn < fGrid.Header.Columns.Count-1) then
-            fGrid.FocusedColumn := fGrid.FocusedColumn + 1
-          else
-            fGrid.EndEditNode
-        else if Shift = [ssShift] then
-          if (fGrid.FocusedColumn > 0) then
-            fGrid.FocusedColumn := fGrid.FocusedColumn - 1
-          else
-            fGrid.EndEditNode;
+        // changing FocusedColumn cancels the edition, so validate it before
+        vGrid := fGrid; // EndEditNode may free Self
+        if ((Shift = []) or (Shift = [ssShift])) and vGrid.EndEditNode then
+          if (Shift = []) and (vGrid.FocusedColumn < vGrid.Header.Columns.Count-1) then
+            vGrid.FocusedColumn := vGrid.FocusedColumn + 1
+          else if (Shift = [ssShift]) and (vGrid.FocusedColumn > 0) then
+            vGrid.FocusedColumn := vGrid.FocusedColumn - 1;
         Key := 0;
       end;
     VK_UP,
@@ -4328,7 +4361,7 @@ var
   vCol: TSOGridColumn;
   vDoc: ISuperObject;
   vCur, vNew: Variant;
-  vAborted: Boolean;
+  vAborted, vReadOnly: Boolean;
 
   function StillCurrent: Boolean;
   begin
@@ -4341,8 +4374,11 @@ begin
   if not Assigned(fControl) then
     Exit;
   vNew := fControl.GetValue;
+  vReadOnly := fControl.IsReadOnly;
   FreeAndNil(fControl);
   try
+    if vReadOnly then
+      Exit;
     vCol := fGrid.FindColumnByIndex(fColumn);
     vDoc := fGrid.GetNodeSOData(fNode);
     if (vCol = nil) or (vDoc = nil) or (vDoc.AsObject = nil) then
@@ -4351,6 +4387,10 @@ begin
     vAborted := False;
     fGrid.DoEditValidated(vCol, vCur, vNew, vAborted);
     if vAborted or not StillCurrent then
+      Exit;
+    // nothing changed: keep the original data
+    if (VarIsNull(vNew) = VarIsNull(fInitialValue)) and
+      (VarToStr(vNew) = VarToStr(fInitialValue)) then
       Exit;
     if VarIsNull(vNew) then
       vDoc.O[UTF8Decode(vCol.PropertyName)] := nil
@@ -4384,6 +4424,7 @@ begin
   fControl := NewControl;
   fGrid.GetTextInfo(fNode, fColumn, fControl.Internal.Font, FTextBounds, text);
   fControl.SetValue(text);
+  fInitialValue := fControl.GetValue;
   fControl.IsReadOnly := not aTree.CanEdit(aNode,aColumn);
 end;
 
