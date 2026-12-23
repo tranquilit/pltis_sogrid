@@ -2017,11 +2017,181 @@ end;
 
 // select all the nodes matching the AValue Array list of ISuperObject
 // if
+type
+  // find rows by their key fields, or by reference if there is no key field
+  // - same result as SOCompareByKeys() on all rows, without browsing all of them
+  TSORowIndex = class
+  private
+    fKeys: TStringDynArray;
+    fHeads: array of Integer; // hash -> last item added, or -1
+    fItems: array of record
+      Row: ISuperObject;
+      Node: PVirtualNode;
+      Hash: Cardinal;
+      Next: Integer;
+    end;
+    fCount: Integer;
+    function HashOf(const aRow: ISuperObject): Cardinal;
+    // index of the next matching item, or -1
+    function Search(const aRow: ISuperObject; aHash: Cardinal; aItem: Integer): Integer;
+  public
+    constructor Create(const aKeys: TStringDynArray; aCapacity: Integer);
+    procedure Add(const aRow: ISuperObject; aNode: PVirtualNode = nil);
+    procedure AddNodes(aGrid: TSOGrid);
+    function Contains(const aRow: ISuperObject): Boolean;
+    function NodesOf(const aRow: ISuperObject): TNodeArray;
+    // True if all the key fields are missing or null
+    function IsVoidKey(const aRow: ISuperObject): Boolean;
+  end;
+
+constructor TSORowIndex.Create(const aKeys: TStringDynArray; aCapacity: Integer);
+var
+  i, vSize: Integer;
+begin
+  inherited Create;
+  fKeys := aKeys;
+  SetLength(fItems, aCapacity);
+  vSize := 16;
+  while vSize < aCapacity do
+    vSize := vSize * 2;
+  SetLength(fHeads, vSize);
+  for i := 0 to vSize - 1 do
+    fHeads[i] := -1;
+end;
+
+// two rows considered as equal by SOCompareByKeys() must have the same hash
+function TSORowIndex.HashOf(const aRow: ISuperObject): Cardinal;
+var
+  vKey, vText: RawUtf8;
+  vField: ISuperObject;
+  vPointer: Pointer;
+begin
+  if fKeys = nil then
+  begin
+    vPointer := Pointer(aRow);
+    Exit(crc32c(0, @vPointer, SizeOf(vPointer)));
+  end;
+  result := 0;
+  for vKey in fKeys do
+  begin
+    vText := '';
+    vField := aRow.O[UTF8Decode(vKey)];
+    if vField <> nil then
+      case vField.DataType of
+        stBoolean:
+          vText := IntToStr(Ord(vField.AsBoolean));
+        stDouble, stCurrency:
+          if (Frac(vField.AsDouble) = 0) and (Abs(vField.AsDouble) < 1E15) then
+            vText := IntToStr(Trunc(vField.AsDouble))
+          else
+            vText := UTF8Encode(vField.AsString);
+        stInt, stString:
+          begin
+            vText := UTF8Encode(vField.AsString);
+            // a boolean is equal to both 1 and 'true'
+            if vText = 'true' then
+              vText := '1'
+            else if vText = 'false' then
+              vText := '0';
+          end;
+      end;
+    vText := vText + #1;
+    result := crc32c(result, Pointer(vText), Length(vText));
+  end;
+end;
+
+function TSORowIndex.Search(const aRow: ISuperObject; aHash: Cardinal; aItem: Integer): Integer;
+begin
+  result := aItem;
+  while result >= 0 do
+  begin
+    if fItems[result].Hash = aHash then
+      if fKeys = nil then
+      begin
+        if fItems[result].Row = aRow then
+          Exit;
+      end
+      else if SOCompareByKeys(fItems[result].Row, aRow, fKeys) = cpEqu then
+        Exit;
+    result := fItems[result].Next;
+  end;
+end;
+
+procedure TSORowIndex.Add(const aRow: ISuperObject; aNode: PVirtualNode);
+var
+  vHead: Integer;
+begin
+  if (aRow = nil) or (aRow.AsObject = nil) then
+    Exit;
+  if fCount = Length(fItems) then
+    SetLength(fItems, fCount * 2 + 16);
+  with fItems[fCount] do
+  begin
+    Row := aRow;
+    Node := aNode;
+    Hash := HashOf(aRow);
+    vHead := Hash and Cardinal(High(fHeads));
+    Next := fHeads[vHead];
+  end;
+  fHeads[vHead] := fCount;
+  Inc(fCount);
+end;
+
+procedure TSORowIndex.AddNodes(aGrid: TSOGrid);
+var
+  vNode: PVirtualNode;
+begin
+  vNode := aGrid.GetFirst(True);
+  while vNode <> nil do
+  begin
+    Add(aGrid.GetNodeSOData(vNode), vNode);
+    vNode := aGrid.GetNext(vNode, True);
+  end;
+end;
+
+function TSORowIndex.Contains(const aRow: ISuperObject): Boolean;
+var
+  vHash: Cardinal;
+begin
+  if (aRow = nil) or (aRow.AsObject = nil) then
+    Exit(False);
+  vHash := HashOf(aRow);
+  result := Search(aRow, vHash, fHeads[vHash and Cardinal(High(fHeads))]) >= 0;
+end;
+
+function TSORowIndex.NodesOf(const aRow: ISuperObject): TNodeArray;
+var
+  vHash: Cardinal;
+  i: Integer;
+begin
+  SetLength(result, 0);
+  if (aRow = nil) or (aRow.AsObject = nil) then
+    Exit;
+  vHash := HashOf(aRow);
+  i := Search(aRow, vHash, fHeads[vHash and Cardinal(High(fHeads))]);
+  while i >= 0 do
+  begin
+    Insert(fItems[i].Node, result, 0); // items are chained from last to first
+    i := Search(aRow, vHash, fItems[i].Next);
+  end;
+end;
+
+function TSORowIndex.IsVoidKey(const aRow: ISuperObject): Boolean;
+var
+  vKey: string;
+begin
+  result := fKeys <> nil;
+  for vKey in fKeys do
+    if not ObjectIsNull(aRow.O[UTF8Decode(vKey)]) then
+      Exit(False);
+end;
+
 procedure TSOGrid.SetSelectedRows(AValue: ISuperObject);
 var
   ANodes:TNodeArray;
   ANode,NewFocusedNode: PVirtualNode;
   OldFocused,ARec: ISuperObject;
+  vIndex: TSORowIndex;
 begin
   If AValue = Nil then
   begin
@@ -2038,15 +2208,12 @@ begin
     NewFocusedNode:=Nil;
 
     BeginUpdate;
+    vIndex := TSORowIndex.Create(KeyFieldsList, RootNodeCount);
     try
+      vIndex.AddNodes(Self);
       for ARec in AValue do
       begin
-        if Length(KeyFieldsList)=1 then
-          ANodes := NodesForKeyStr(KeyFieldsList[0],UTF8Encode(ARec.S[UTF8Decode(KeyFieldsList[0])]))
-        else if Length(KeyFieldsList)>0 then
-          ANodes := NodesForKey(ARec)
-        else
-          ANodes := NodesForData(ARec);
+        ANodes := vIndex.NodesOf(ARec);
 
         for ANode in ANodes do begin
           if ARec = OldFocused then
@@ -2056,6 +2223,7 @@ begin
       end;
 
     finally
+      vIndex.Free;
       EndUpdate;
     end;
 
@@ -3214,7 +3382,8 @@ end;
 
 procedure TSOGrid.AddRows(SOArray: ISuperObject;AllowDuplicates:Boolean=False);
 var
-  ToAdd    : ISuperObject;
+  ToAdd, vRow: ISuperObject;
+  vIndex: TSORowIndex;
 begin
   if not Assigned(SOArray) then
     Exit;
@@ -3223,11 +3392,28 @@ begin
   if (Data = nil) or (Data.AsArray = nil) then
     Data := TSuperObject.Create(stArray);
   try
-    for ToAdd in SOArray do
-      // don't add if already in grid...
-      if AllowDuplicates or (
-          (Length(KeyFieldsList)=0) and (Length(NodesForData(ToAdd))=0)) or (Length(NodesForKey(ToAdd))=0) then
-        Data.AsArray.Add(ToAdd);
+    if AllowDuplicates then
+      for ToAdd in SOArray do
+        Data.AsArray.Add(ToAdd)
+    else
+    begin
+      vIndex := TSORowIndex.Create(KeyFieldsList, DataLength);
+      try
+        for vRow in Data do
+          vIndex.Add(vRow);
+        for ToAdd in SOArray do
+          // don't add if already in grid...
+          if not vIndex.Contains(ToAdd) then
+          begin
+            Data.AsArray.Add(ToAdd);
+            // new rows without key are not duplicates of each other
+            if (ToAdd <> nil) and not vIndex.IsVoidKey(ToAdd) then
+              vIndex.Add(ToAdd);
+          end;
+      finally
+        vIndex.Free;
+      end;
+    end;
   finally
     EndUpdate;
     // Load all nodes
@@ -3237,34 +3423,44 @@ end;
 
 procedure TSOGrid.DeleteRows(SOArray: ISuperObject);
 var
-  ToDelete  : ISuperObject;
+  ToDelete: ISuperObject;
   i: integer;
   ANode: PVirtualNode;
   ANodesArray: TNodeArray;
   PrevReadOnly: Boolean;
-
+  vIndex: TSORowIndex;
 begin
-  if not Assigned(SOArray) then
-    Exit;
-
-  if Data = Nil then
+  if not Assigned(SOArray) or (Data = nil) or (Data.AsArray = nil) then
     Exit;
   // DeleteNode does nothing if the tree is read only
   PrevReadOnly := toReadOnly in TreeOptions.MiscOptions;
   TreeOptions.MiscOptions := TreeOptions.MiscOptions - [toReadOnly];
+  BeginUpdate;
+  vIndex := TSORowIndex.Create(nil, 0); // rows are compared by reference
   try
-    for ToDelete in SOArray do begin
-      //Remove from SO backend
-      for i := data.AsArray.Length-1 downto 0  do
-        if data.AsArray[i] = ToDelete then
-          Data.AsArray.Delete(i);
+    for ToDelete in SOArray do
+      vIndex.Add(ToDelete);
 
-      //Remove from node array
-      ANodesArray := NodesForData(ToDelete);
-      for ANode in ANodesArray do
-        DeleteNode(ANode,ANode=ANodesArray[Length(ANodesArray)-1]);
+    //Remove from SO backend
+    for i := Data.AsArray.Length-1 downto 0 do
+      if vIndex.Contains(Data.AsArray[i]) then
+        Data.AsArray.Delete(i);
+
+    //Remove from node array
+    SetLength(ANodesArray, 0);
+    ANode := GetFirst(True);
+    while ANode <> nil do
+    begin
+      if vIndex.Contains(GetNodeSOData(ANode)) then
+        Insert(ANode, ANodesArray, Length(ANodesArray));
+      ANode := GetNext(ANode, True);
     end;
+    // from last to first, so only the last deletion has to reindex the nodes
+    for i := High(ANodesArray) downto 0 do
+      DeleteNode(ANodesArray[i], i = 0);
   finally
+    vIndex.Free;
+    EndUpdate;
     if PrevReadOnly then
       TreeOptions.MiscOptions := TreeOptions.MiscOptions + [toReadOnly];
   end;
