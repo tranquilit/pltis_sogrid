@@ -1,6 +1,7 @@
 unit sogridcommon;
 
 {$mode objfpc}{$H+}
+{$warn 3057 off} // ISORowChanges.Get/Put masquent volontairement ceux de IInterfaceList (accesseurs types)
 
 interface
 
