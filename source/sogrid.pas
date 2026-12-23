@@ -76,6 +76,7 @@ type
     FDeleteRowsImageIndex: TImageIndex;
     FSelectAllRowsImageIndex: TImageIndex;
     FCustomizeColumnsImageIndex: TImageIndex;
+    procedure SetImages(AValue: TCustomImageList);
   protected const
     DefaultImages = nil;
     DefaultAllowChart = False;
@@ -97,7 +98,7 @@ type
   public
     constructor Create(aGrid: TSOGrid); reintroduce;
   published
-    property Images: TCustomImageList read FImages write FImages default DefaultImages;
+    property Images: TCustomImageList read FImages write SetImages default DefaultImages;
     property AllowChart: Boolean read FAllowChart write FAllowChart default DefaultAllowChart;
     property AllowDataExport: Boolean read FAllowDataExport write FAllowDataExport default DefaultAllowDataExport;
     property ShowAdvancedColumnsCustomize: Boolean read FShowAdvancedColumnsCustomize write FShowAdvancedColumnsCustomize default DefaultShowAdvancedColumnsCustomize;
@@ -521,6 +522,8 @@ type
     function GetColumnClass: TVirtualTreeColumnClass; override;
     function GetOptionsClass: TTreeOptionsClass; override;
     function GetItemData(Node: PVirtualNode): Pointer;
+    function DataLength: Integer;
+    function IniSection: string;
     procedure DoFreeNode(Node: PVirtualNode); override;
     function DoCompare(Node1, Node2: PVirtualNode; Column: TColumnIndex): integer;
       override;
@@ -1706,7 +1709,7 @@ begin
         ColIdx := Columns.ColumnFromPosition(vGrid.ScreenToClient(vMousePos));
         vColumn := vGrid.FindColumnByIndex(ColIdx);
         if Assigned(vColumn)
-          and (Assigned(vGrid.Data) and (vGrid.Data.AsArray.Length > 0))
+          and (vGrid.DataLength > 0)
           and vGrid.FilterOptions.Enabled
           and vGrid.FilterOptions.ShowAutoFilters
           and vColumn.AllowFilter then
@@ -1899,6 +1902,38 @@ end;
 
 { TSOGrid }
 
+function RowField(const aRow: ISuperObject; const aName: UnicodeString): ISuperObject;
+begin
+  if (aRow <> nil) and (aRow.AsObject <> nil) then
+    result := aRow.AsObject[aName]
+  else
+    result := nil;
+end;
+
+procedure ClipAdd(aFormat: TClipboardFormat; const aText: RawByteString);
+var
+  z: RawByteString;
+begin
+  z := aText + #0;
+  Clipboard.AddFormat(aFormat, z[1], Length(z));
+end;
+
+function TSOGrid.DataLength: Integer;
+begin
+  if (FData <> nil) and (FData.AsArray <> nil) then
+    result := FData.AsArray.Length
+  else
+    result := 0;
+end;
+
+function TSOGrid.IniSection: string;
+begin
+  if Owner <> nil then
+    result := Owner.Name
+  else
+    result := 'TSOGrid';
+end;
+
 function TSOGrid.GetItemData(Node: PVirtualNode): Pointer;
 begin
   if (Node = nil) or (FItemDataOffset <= 0) then
@@ -1911,6 +1946,8 @@ procedure TSOGrid.DoFreeNode(Node: PVirtualNode);
 var
   idata: PSOItemData;
 begin
+  if Node = FStartSearchNode then
+    FStartSearchNode := nil;
   idata := GetItemData(Node);
   //Be sure to release the interface ...
   if idata <> nil then
@@ -1987,7 +2024,14 @@ end;
 
 procedure TSOGrid.SetSelectedAndTotalLabel(AValue: TLabel);
 begin
-  FSelectedAndTotalLabel := AValue;
+  if FSelectedAndTotalLabel <> AValue then
+  begin
+    if FSelectedAndTotalLabel <> nil then
+      FSelectedAndTotalLabel.RemoveFreeNotification(Self);
+    FSelectedAndTotalLabel := AValue;
+    if AValue <> nil then
+      AValue.FreeNotification(Self);
+  end;
   UpdateSelectedAndTotalLabel;
 end;
 
@@ -2075,12 +2119,16 @@ var
   NewCol : Boolean;
 begin
   NewColStartIdx := NoColumn;
+  if DataLength = 0 then
+    Exit;
   BeginUpdate;
   try
     values := TSuperObject.Create(stArray);
     NewCol := False;
     for row in data do
     begin
+      if (row = nil) or (row.AsObject = nil) then
+        Continue;
       for propname in row.AsObject.GetNames do
       begin
         col := FindColumnByPropertyName(UTF8Encode(propname.AsString));
@@ -2262,7 +2310,7 @@ begin
         EditColumn := FocusedColumn;
         DoEdit;
         //send first key which triggered the editor to newly created editor
-        If CanEdit(FocusedNode,EditColumn) and (Message.CharCode<>VK_F2) then
+        If (EditLink <> nil) and CanEdit(FocusedNode,EditColumn) and (Message.CharCode<>VK_F2) then
         begin
           amsg.msg:=WM_CHAR;
           amsg.wParam:=ord(Buffer[0]);
@@ -2387,7 +2435,7 @@ begin
       pdata := GetItemData(N);
       if pdata <> nil then
       begin
-        idata := pdata^.JSONData.AsObject[FieldName];
+        idata := RowField(pdata^.JSONData, FieldName);
         if idata <> nil then
           Result := idata
         else
@@ -2530,7 +2578,7 @@ begin
       RowData := ItemData^.JSONData;
       if RowData <> nil then
       begin
-        CellData := RowData.AsObject[Utf8Decode(propertyName)];
+        CellData := RowField(RowData, Utf8Decode(propertyName));
         if CellData <> nil then
           CellText := UTF8Encode(CellData.AsString)
         else
@@ -2641,7 +2689,7 @@ begin
   //  PopupMenu.OnPopup(PopupMenu);
   if PopupMenu.Items.Count > 0 then
     _AddItem('-', 0, nil);
-  if Assigned(Data) and (Data.AsArray.Length > 0) and FPopupMenuOptions.AllowChart then
+  if (DataLength > 0) and FPopupMenuOptions.AllowChart then
   begin
     _AddItem(GSConst_GridChartShow, 0, @DoShowChart, FPopupMenuOptions.AllowChartImageIndex);
     _AddItem('-', 0, nil);
@@ -2700,7 +2748,7 @@ begin
   FData := Nil;
   if Assigned(FindDlg) then
     FreeAndNil(FindDlg);
-  FPopupMenuOptions.Free;
+  FreeAndNil(FPopupMenuOptions);
   fChartOptions.Free;
   fFilterOptions.Free;
   inherited Destroy;
@@ -2891,7 +2939,7 @@ procedure TSOGrid.DoChartFillSource(aChart: TChart; aSource: TListChartSource;
   function Compute(aRow: ISuperObject): Double;
   begin
     result := 1;
-    if Header.Columns.IsValidColumn(aFlags.ValueColumnIndex) then
+    if (aRow <> nil) and Header.Columns.IsValidColumn(aFlags.ValueColumnIndex) then
     begin
       result := aRow.GetD(FindColumnByIndex(aFlags.ValueColumnIndex).PropertyName);
       if result = 0 then
@@ -2939,10 +2987,10 @@ begin
     if vIndex >= 0 then
     begin
       with _Safe(vLabels.Value[vIndex{%H-}])^ do
-        D['count'] := D['count'] + Compute(Self.GetCellData(vNode, vColumn.PropertyName));
+        D['count'] := D['count'] + Compute(Self.GetNodeSOData(vNode));
     end
     else
-      vLabels.AddItem(_ObjFast(['field', vValue, 'count', Compute(Self.GetCellData(vNode, vColumn.PropertyName))]));
+      vLabels.AddItem(_ObjFast(['field', vValue, 'count', Compute(Self.GetNodeSOData(vNode))]));
   end;
 
   vMostUsedCount := 0;
@@ -3157,7 +3205,7 @@ begin
     Exit;
 
   BeginUpdate;
-  if not Assigned(Data) then
+  if (Data = nil) or (Data.AsArray = nil) then
     Data := TSuperObject.Create(stArray);
   try
     for ToAdd in SOArray do
@@ -3258,7 +3306,7 @@ begin
   b64 := EncodeStringBase64(UTF8Encode(Settings.AsJSon));
   IniFile := TIniFile.Create(inifilename);
   try
-    inifile.WriteString(Owner.Name, Name, b64);
+    inifile.WriteString(IniSection, Name, b64);
   finally
     FreeAndNil(iniFile);
   end;
@@ -3271,7 +3319,7 @@ var
 begin
   IniFile := TIniFile.Create(inifilename);
   try
-    b64 := inifile.readString(Owner.Name, Name, '');
+    b64 := inifile.readString(IniSection, Name, '');
     if b64 <> '' then
     begin
       Settings := SO(DecodeStringBase64(b64));
@@ -3289,7 +3337,7 @@ begin
   try
     Clipboard.Clear;
     st := ContentToUTF8(tstSelected, ';');
-    Clipboard.AddFormat(CF_Text, st[1], Length(st));
+    ClipAdd(CF_Text, st);
 
     st := UTF8Encode(SelectedRows.AsJSon(True));
     Clipboard.AddFormat(ClipbrdJson, st[1], Length(st));
@@ -3314,7 +3362,7 @@ begin
       for row in SelectedRows do
         cells.AsArray.Add(row.S[focusedField]);
       st := Join(#13#10,cells);
-      Clipboard.AddFormat(CF_Text, st[1], Length(st)+1);
+      ClipAdd(CF_Text, st);
 
       st := UTF8Encode(cells.AsJSon(True));
       Clipboard.AddFormat(ClipbrdJson, st[1], Length(st));
@@ -3358,12 +3406,12 @@ begin
       efoCsv:
       begin
         buf := ContentToCsv(params.Selection, ',', params.Columns.VisibleOnly, params.Columns.Translated);
-        Clipboard.AddFormat(CF_Text, buf[1], Length(buf)+1);
+        ClipAdd(CF_Text, buf);
       end;
       efoJson:
       begin
         buf := ContentToJson(params.Selection, params.Columns.VisibleOnly);
-        Clipboard.AddFormat(CF_Text, buf[1], Length(buf)+1);
+        ClipAdd(CF_Text, buf);
         Clipboard.AddFormat(ClipbrdJson, buf[1], Length(buf)+1);
       end;
     else
@@ -3436,7 +3484,9 @@ var
   row: ISuperObject;
   canpaste: Boolean;
 begin
-  if Data = Nil then
+  if Rows = nil then
+    Exit;
+  if (Data = Nil) or (Data.AsArray = nil) then
     Data := TSuperObject.Create(stArray);
   for row in Rows do
   begin
@@ -3533,6 +3583,13 @@ end;
 procedure TSOGrid.Notification(AComponent: TComponent; Operation: TOperation);
 begin
   Inherited Notification(AComponent,Operation);
+  if Operation = opRemove then
+  begin
+    if AComponent = FSelectedAndTotalLabel then
+      FSelectedAndTotalLabel := nil;
+    if (FPopupMenuOptions <> nil) and (AComponent = FPopupMenuOptions.FImages) then
+      FPopupMenuOptions.FImages := nil;
+  end;
 end;
 
 procedure TSOGrid.Clear;
@@ -3981,8 +4038,11 @@ begin
     end;
   end;
   Result := Result+Join(aSeparator,values)+LineEnding;
+  if Rows <> nil then
   for row in rows do
   begin
+    if row = nil then
+      Continue;
     values := TSuperObject.Create(stArray);
     for i:=0 to Header.Columns.Count-1 do
     begin
@@ -4013,6 +4073,8 @@ var
   col: TSOGridColumn;
   c: Integer;
 begin
+  if (aSource in [tstAll, tstInitialized, tstVisible]) and (Data = nil) then
+    Exit('[]');
   if aSource in [tstAll, tstInitialized, tstVisible] then
     json := SynUnicodeToUtf8(Data.AsJSon)
   else
@@ -4219,6 +4281,17 @@ end;
 
 { TSOGridPopupMenuOptions }
 
+procedure TSOGridPopupMenuOptions.SetImages(AValue: TCustomImageList);
+begin
+  if FImages = AValue then
+    Exit;
+  if FImages <> nil then
+    FImages.RemoveFreeNotification(FGrid);
+  FImages := AValue;
+  if AValue <> nil then
+    AValue.FreeNotification(FGrid);
+end;
+
 constructor TSOGridPopupMenuOptions.Create(aGrid: TSOGrid);
 begin
   FGrid := aGrid;
@@ -4336,41 +4409,47 @@ end;
 function TSOStringEditLink.CancelEdit: Boolean; stdcall;
 begin
   result := True;
-  fControl.Internal.Hide;
+  if Assigned(fControl) then
+    fControl.Internal.Hide;
 end;
 
 function TSOStringEditLink.EndEdit: Boolean; stdcall;
 var
+  vKeepAlive: IVTEditLink;
   vCol: TSOGridColumn;
   vDoc: ISuperObject;
   vCur, vNew: Variant;
   vAborted: Boolean;
+
+  function StillCurrent: Boolean;
+  begin
+    result := fGrid.EditLink = vKeepAlive;
+  end;
+
 begin
   result := True;
+  vKeepAlive := Self;
   if not Assigned(fControl) then
     Exit;
-  vDoc := nil;
-  vCur := Null;
-  vCol := fGrid.FindColumnByIndex(fColumn);
-  vDoc := fGrid.GetNodeSOData(fNode);
-  if vDoc <> nil then
-    vCur := vDoc.S[vCol.PropertyName];
   vNew := fControl.GetValue;
-  vAborted := False;
-  fGrid.DoEditValidated(vCol, vCur, vNew, vAborted);
+  FreeAndNil(fControl);
   try
-    if vAborted then
-      exit;
+    vCol := fGrid.FindColumnByIndex(fColumn);
+    vDoc := fGrid.GetNodeSOData(fNode);
+    if (vCol = nil) or (vDoc = nil) or (vDoc.AsObject = nil) then
+      Exit;
+    vCur := vDoc.S[vCol.PropertyName];
+    vAborted := False;
+    fGrid.DoEditValidated(vCol, vCur, vNew, vAborted);
+    if vAborted or not StillCurrent then
+      Exit;
     if VarIsNull(vNew) then
-      vDoc.O[vCol.PropertyName] := Nil
+      vDoc.O[vCol.PropertyName] := nil
     else
-    begin
       fGrid.Text[fNode, fColumn] := VarToStr(vNew);
-      vDoc.S[vCol.PropertyName] := VarToStr(vNew);
-    end;
   finally
-    FreeAndNil(fControl); // for do not perform any event from it
-    fGrid.InvalidateNode(fNode);
+    if StillCurrent then
+      fGrid.InvalidateNode(fNode);
     fGrid.SetFocusSafe;
   end;
 end;
@@ -4401,7 +4480,8 @@ end;
 
 procedure TSOStringEditLink.ProcessMessage(var aMessage: TLMessage); stdcall;
 begin
-  PostMessage(fControl.Internal.Handle, aMessage.Msg, aMessage.wParam, aMessage.lParam);
+  if Assigned(fControl) then
+    PostMessage(fControl.Internal.Handle, aMessage.Msg, aMessage.wParam, aMessage.lParam);
 end;
 
 procedure TSOStringEditLink.SetBounds(R: TRect); stdcall;
